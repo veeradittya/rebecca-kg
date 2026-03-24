@@ -18,6 +18,10 @@ export const NODE_COLORS: Record<string, string> = {
   policy: '#c0c0c0',
   market: '#909090',
   team: '#b8b8b8',
+  company: '#c8c8c8',
+  fund: '#d8d8d8',
+  sector: '#989898',
+  market_event: '#b8b8b8',
 };
 
 export const CAUSAL_COLORS: Record<string, string> = {
@@ -39,6 +43,10 @@ export const NODE_TYPE_LABELS: Record<string, string> = {
   policy: 'Policy',
   market: 'Market',
   team: 'Team',
+  company: 'Company',
+  fund: 'Fund',
+  sector: 'Sector',
+  market_event: 'Market Event',
 };
 
 export function depthOpacity(depth: number, maxDepth: number): number {

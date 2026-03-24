@@ -1,7 +1,7 @@
 export interface KGNode {
   id: number;
   label: string;
-  type: 'person' | 'organization' | 'event' | 'location' | 'concept' | 'policy' | 'military' | 'market' | 'team';
+  type: 'person' | 'organization' | 'event' | 'location' | 'concept' | 'policy' | 'military' | 'market' | 'team' | 'company' | 'fund' | 'sector' | 'market_event';
   description: string | null;
   metadata: Record<string, unknown>;
   mention_count: number;

@@ -1,6 +1,6 @@
 import type { KGNode, KGEdge, CausalPosition } from './types';
 
-const LAYER_SPACING = 500;
+const LAYER_SPACING = 800;
 
 /** Causal edge types that define directional flow */
 const DIRECTIONAL_TYPES = new Set(['causal', 'temporal', 'hierarchical']);
@@ -59,9 +59,36 @@ export function computeCausalLayout(
     }
   }
 
-  // 3. BFS from center to assign depths
+  // 3. Assign depths — prefer DB causal_depth, fall back to BFS
   const depthMap = new Map<number, number>();
   const roleMap = new Map<number, CausalPosition['role']>();
+
+  // First pass: use DB causal_depth where available
+  let hasDbDepths = false;
+  for (const n of nodes) {
+    if (n.causal_depth !== null && n.causal_depth !== undefined) {
+      depthMap.set(n.id, n.causal_depth);
+      roleMap.set(n.id, n.causal_depth === 0 ? 'central' : n.causal_depth < 0 ? 'upstream' : 'downstream');
+      hasDbDepths = true;
+    }
+  }
+
+  // If most nodes have DB depths, use those; otherwise fall back to BFS
+  if (hasDbDepths && depthMap.size > nodes.length * 0.5) {
+    // Fill in any nodes missing causal_depth via neighbor proximity
+    for (const n of nodes) {
+      if (!depthMap.has(n.id)) {
+        // Find nearest neighbor with a depth
+        let bestDepth = 1;
+        for (const nb of allNeighbors.get(n.id) ?? []) {
+          if (depthMap.has(nb)) { bestDepth = depthMap.get(nb)! + 1; break; }
+        }
+        depthMap.set(n.id, bestDepth);
+        roleMap.set(n.id, bestDepth < 0 ? 'upstream' : 'downstream');
+      }
+    }
+  } else {
+    // BFS fallback
   depthMap.set(centerId, 0);
   roleMap.set(centerId, 'central');
   const visited = new Set<number>([centerId]);
@@ -138,31 +165,64 @@ export function computeCausalLayout(
       roleMap.set(n.id, 'upstream');
     }
   }
+  } // end BFS fallback else block
 
   // 4. Force-directed layout with x-axis pinning
-  // Initialize positions: x from depth, y random but clustered
-  const pos = new Map<number, { x: number; y: number }>();
+  // Group nodes by depth for smart initial positioning
+  const depthGroups = new Map<number, KGNode[]>();
   for (const n of nodes) {
-    const depth = depthMap.get(n.id) ?? 0;
-    const targetX = depth * LAYER_SPACING * dispersion;
-    // Seed y based on hash of label for deterministic but spread-out initial positions
-    let hash = 0;
-    for (let i = 0; i < n.label.length; i++) hash = (hash * 31 + n.label.charCodeAt(i)) | 0;
-    const seedY = ((hash % 1000) / 1000 - 0.5) * Math.sqrt(nodes.length) * 300;
-    pos.set(n.id, { x: targetX, y: seedY });
+    const d = depthMap.get(n.id) ?? 0;
+    if (!depthGroups.has(d)) depthGroups.set(d, []);
+    depthGroups.get(d)!.push(n);
   }
 
-  // Target x positions (these don't change)
+  // Initialize positions: for large depth groups, use grid layout
+  const pos = new Map<number, { x: number; y: number }>();
+  for (const [depth, group] of depthGroups) {
+    const baseX = depth * LAYER_SPACING * dispersion;
+    const count = group.length;
+
+    if (count > 30) {
+      // Grid layout for large groups: spread across multiple x-columns
+      const cols = Math.ceil(Math.sqrt(count / 3)); // wider than tall
+      const rows = Math.ceil(count / cols);
+      const xSpread = LAYER_SPACING * 0.6 * dispersion; // spread across 60% of a layer
+      const ySpacing = 40; // vertical spacing between rows
+
+      // Sort by mention_count so important nodes are centered
+      group.sort((a, b) => (b.mention_count || 1) - (a.mention_count || 1));
+
+      for (let i = 0; i < group.length; i++) {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const x = baseX + (col - cols / 2) * (xSpread / cols);
+        const y = (row - rows / 2) * ySpacing;
+        pos.set(group[i].id, { x, y });
+      }
+    } else {
+      // Small groups: spread vertically with hash-based seeding
+      for (let i = 0; i < group.length; i++) {
+        const n = group[i];
+        let hash = 0;
+        for (let j = 0; j < n.label.length; j++) hash = (hash * 31 + n.label.charCodeAt(j)) | 0;
+        const seedY = ((hash % 1000) / 1000 - 0.5) * Math.max(count, 10) * 60;
+        pos.set(n.id, { x: baseX, y: seedY });
+      }
+    }
+  }
+
+  // Target x positions — STRICTLY pinned to depth column
   const targetX = new Map<number, number>();
   for (const n of nodes) {
-    targetX.set(n.id, (depthMap.get(n.id) ?? 0) * LAYER_SPACING * dispersion);
+    const depth = depthMap.get(n.id) ?? 0;
+    targetX.set(n.id, depth * LAYER_SPACING * dispersion);
   }
 
   // Run force simulation (100 iterations)
   const ITERATIONS = 150;
   const REPULSION = 12000 * repulsion;
   const ATTRACTION = 0.003;
-  const X_PULL = 0.06; // Looser x-pinning → nodes spread wider horizontally
+  const X_PULL = 0.4; // Strong x-pinning — strict depth columns
   const DAMPING = 0.85;
 
   for (let iter = 0; iter < ITERATIONS; iter++) {

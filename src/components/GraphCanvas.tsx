@@ -161,13 +161,15 @@ function GraphLoader({
       let sz: number;
       if (isCentralGuess) {
         sz = 25;
+      } else if (node.type === 'company') {
+        sz = Math.max(6, 14 - Math.abs(node.causal_depth ?? 0) * 2);
       } else {
         const depthSize = Math.max(5, 20 - Math.abs(node.causal_depth ?? 0) * 3);
         const mentionSize = Math.log2((node.mention_count || 1) + 1) * 2;
         sz = Math.max(5, (depthSize + mentionSize) / 2);
       }
-      // Apply 48hr glow size boost
-      if (isRecentlyActive(node.last_seen_at)) {
+      // Apply 48hr glow size boost (not for company nodes — they stay uniform)
+      if (isRecentlyActive(node.last_seen_at) && node.type !== 'company') {
         sz = sz * 1.3;
       }
       sz = sz * nodeSizeScale;
@@ -204,37 +206,60 @@ function GraphLoader({
       const isCentral = position.role === 'central';
       const active48hr = isRecentlyActive(node.last_seen_at);
 
-      // Size: central=25, others blend depth with mention_count
+      // Size: central=25, companies=uniform by depth, others blend depth+mentions
       let size: number;
       if (isCentral) {
         size = 25;
+      } else if (node.type === 'company') {
+        // Company nodes: uniform size by depth layer only (color conveys weight)
+        size = Math.max(6, 14 - Math.abs(position.depth) * 2);
       } else {
         const depthSize = Math.max(5, 20 - Math.abs(position.depth) * 3);
         const mentionSize = Math.log2((node.mention_count || 1) + 1) * 2;
         size = Math.max(5, (depthSize + mentionSize) / 2);
       }
 
-      // 48hr activity glow: larger size
-      if (active48hr) {
+      // 48hr activity glow: larger size (but NOT for company nodes — they stay uniform)
+      if (active48hr && node.type !== 'company') {
         size = size * 1.3;
       }
 
       // Apply node size scale
       size = size * nodeSizeScale;
 
-      // Color: depends on heatMapOn mode
+      // Color: depends on heatMapOn mode and portfolio weightage
       let color: string;
+
+      // For company nodes with portfolio value, compute brightness by weightage
+      // Highest value = white (#ffffff), lowest = dark grey (#3a3a3a)
+      const metaVal = (node.metadata as Record<string, unknown> | null)?.value_millions;
+      const isPortfolioCompany = node.type === 'company' && typeof metaVal === 'number';
+      let portfolioBrightness: number | null = null;
+      if (isPortfolioCompany) {
+        const val = metaVal as number;
+        // Use log scale: NVIDIA at $2118M = brightest, $3M holdings = dimmest
+        // log(2118) ≈ 7.66, log(3) ≈ 1.10 → range ~6.5
+        const logVal = Math.log(Math.max(val, 1));
+        const logMax = Math.log(2200); // ~NVIDIA
+        const logMin = Math.log(2);    // smallest holdings
+        portfolioBrightness = Math.max(0, Math.min(1, (logVal - logMin) / (logMax - logMin)));
+      }
+
       if (heatMapOn) {
         if (active48hr) {
           color = '#ff3333';
         } else {
-          // Check if this node is a 1st-order neighbor of any hot node
-          // We'll mark it after all nodes are added; for now use default
           const baseColor = NODE_COLORS[node.type] || '#606060';
           const opacity = depthOpacity(position.depth, maxDepth);
           color = applyOpacity(baseColor, opacity);
         }
-      } else if (active48hr || isCentral) {
+      } else if (isCentral) {
+        color = '#ffffff';
+      } else if (portfolioBrightness !== null) {
+        // Portfolio weightage gradient: white (#ffffff) → dark grey (#2a2a2a)
+        const bright = Math.round(42 + portfolioBrightness * 213); // 42 (0x2a) to 255 (0xff)
+        color = '#' + bright.toString(16).padStart(2, '0').repeat(3);
+      } else if (active48hr) {
         color = '#ffffff';
       } else {
         const baseColor = NODE_COLORS[node.type] || '#606060';
@@ -334,9 +359,11 @@ function GraphLoader({
           if (neighbors.has(nodeKey)) {
             graph.setNodeAttribute(nodeKey, 'color', attrs.originalColor as string);
             graph.setNodeAttribute(nodeKey, 'zIndex', 1);
+            graph.setNodeAttribute(nodeKey, 'forceLabel', true);
           } else {
             graph.setNodeAttribute(nodeKey, 'color', '#1a1a1a');
             graph.setNodeAttribute(nodeKey, 'zIndex', 0);
+            graph.setNodeAttribute(nodeKey, 'forceLabel', false);
           }
         });
 
@@ -360,6 +387,7 @@ function GraphLoader({
         graph.forEachNode((nodeKey, attrs) => {
           graph.setNodeAttribute(nodeKey, 'color', attrs.originalColor as string);
           graph.setNodeAttribute(nodeKey, 'zIndex', 0);
+          graph.setNodeAttribute(nodeKey, 'forceLabel', false);
         });
 
         graph.forEachEdge((edgeKey, attrs) => {

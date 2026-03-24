@@ -9,13 +9,23 @@ export async function GET() {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
   );
   // Get events that have KG data by finding distinct event_ids from kg_nodes
-  const { data: nodes, error: nodesError } = await supabase
-    .from('kg_nodes')
-    .select('event_ids');
-
-  if (nodesError) {
-    return NextResponse.json({ error: nodesError.message }, { status: 500 });
+  // Paginate to get all nodes (default Supabase limit is 1000)
+  const allNodeEventIds: any[] = [];
+  let page = 0;
+  while (true) {
+    const { data, error } = await supabase
+      .from('kg_nodes')
+      .select('event_ids')
+      .range(page * 1000, (page + 1) * 1000 - 1);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    if (!data || data.length === 0) break;
+    allNodeEventIds.push(...data);
+    if (data.length < 1000) break;
+    page++;
   }
+  const nodes = allNodeEventIds;
 
   // Collect all unique event_ids
   const eventIdSet = new Set<string>();
